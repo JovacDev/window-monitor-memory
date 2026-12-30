@@ -11,9 +11,8 @@ from pathlib import Path
 SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
 SAMPLES = 8
 
-VIOLET, BLUE = (124, 77, 255), (30, 150, 255)
-AMBER, ORANGE = (255, 200, 70), (255, 140, 60)
-WHITE = (255, 255, 255)
+LIGHT_BLUE, BLUE = (59, 155, 255), (21, 101, 216)
+GRAY = (138, 151, 168)
 
 
 def mix(a, b, t):
@@ -28,41 +27,20 @@ def rounded(x, y, left, top, right, bottom, radius):
     return inside and dx * dx + dy * dy <= radius * radius
 
 
-def smile(x, y, cx, cy, radius, thick):
-    if y < cy:
-        # Round ends.
-        return min((x - cx - radius) ** 2, (x - cx + radius) ** 2) + (y - cy) ** 2 <= (thick / 2) ** 2
-    return abs(((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 - radius) <= thick / 2
-
-
 def color_at(x, y, px):
     """Colour at a point of a 16x16 canvas, or None. `px` is one real pixel."""
+    # Small sizes use whole pixels, so that the edges stay sharp.
     small = px > 0.7
-    front = (3, 4, 16, 13 if small else 13.4, 2.4)
-    gap = 1 if small else 0.6
-    eye = 0.85
-    cx = 9.5
-    if rounded(x, y, *front) and small:
-        # A curve turns to mush at this size: the face is laid out on whole pixels.
-        face = [(6, 6, 8, 8), (11, 6, 13, 8), (7, 10, 8, 11), (11, 10, 12, 11), (8, 11, 11, 12)]
-        if any(l <= x <= r and t <= y <= b for l, t, r, b in face):
-            return WHITE
-        return mix(VIOLET, BLUE, (x - 3 + y - 4) / 22)
-    if rounded(x, y, *front):
-        for side in (-1, 1):
-            ex = cx + side * 2.5
-            if rounded(x, y, ex - eye, 6.4, ex + eye, 6.4 + eye * 2.3, eye * 0.9):
-                return WHITE
-        if smile(x, y, cx, 9.4, 1.75, 0.95):
-            return WHITE
-        return mix(VIOLET, BLUE, (x - 3 + y - 4) / 22)
-    if 8 <= x <= 11 and front[3] <= y <= 15 or rounded(x, y, 6, 15 if small else 14.6, 13, 16, 0 if small else 0.7):
-        return mix(VIOLET, BLUE, 0.65)
-    left, top, right, bottom, radius = front
+    left, top, right, bottom, radius = 3, 4, 16, 13, 1.6
+    gap = 1 if small else 0.8
+    if rounded(x, y, left, top, right, bottom, radius):
+        return mix(LIGHT_BLUE, BLUE, (x - left + y - top) / 22)
+    if 8 <= x <= 11 and bottom <= y <= 15 or rounded(x, y, 6, 15, 13, 16, 0 if small else 0.4):
+        return mix(LIGHT_BLUE, BLUE, 0.7)
     if rounded(x, y, left - gap, top - gap, right + gap, bottom + gap, radius + gap):
         return None
-    if rounded(x, y, 0, 1 if small else 0.6, 12.4, 10, 2.4):
-        return mix(AMBER, ORANGE, (x + y) / 16)
+    if rounded(x, y, 0, 1, 13, 10, 2):
+        return GRAY
     return None
 
 
