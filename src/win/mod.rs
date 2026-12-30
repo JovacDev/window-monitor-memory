@@ -1,3 +1,4 @@
+mod autostart;
 mod log;
 mod monitors;
 mod tray;
@@ -19,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use log::Log;
 use window_monitor_memory::geometry::{monitor_of, Monitor};
-use window_monitor_memory::memory::Memory;
+use window_monitor_memory::memory::{Exclusions, Memory};
 use window_monitor_memory::tracker::Tracker;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -98,7 +99,10 @@ pub fn run() {
         }
 
         let mut app = App {
-            tracker: Tracker::new(Memory::load(data_dir.join("apps.tsv"))),
+            tracker: Tracker::new(
+                Memory::load(data_dir.join("apps.tsv")),
+                Exclusions::load(data_dir.join("excluded.txt")),
+            ),
             monitors: monitors::connected(),
             log: Log::open(data_dir.join("log.txt")),
             data_dir,
@@ -136,6 +140,7 @@ pub fn run() {
                 return;
             }
         }
+        autostart::refresh(autostart::ENTRY);
         tray::add(main_window);
         SetTimer(main_window, TIMER, IDLE_MS, None);
 
@@ -204,12 +209,30 @@ unsafe extern "system" fn window_proc(
 
 /// The menu runs its own message loop, so the state must be free while it is open.
 unsafe fn show_menu(hwnd: HWND) {
-    let paused = with_app(|app| app.tracker.paused()).unwrap_or(false);
-    match tray::menu(hwnd, paused) {
+    let Some((paused, apps)) = with_app(|app| (app.tracker.paused(), app.tracker.apps())) else {
+        return;
+    };
+    let starts_with_windows = autostart::is_enabled(autostart::ENTRY);
+    match tray::menu(hwnd, paused, starts_with_windows, &apps) {
         Some(tray::Choice::Pause) => {
             with_app(|app| {
                 app.tracker.set_paused(!paused);
                 app.log.write(if paused { "resumed" } else { "paused" });
+            });
+        }
+        Some(tray::Choice::Autostart) => {
+            let saved = autostart::set_enabled(autostart::ENTRY, !starts_with_windows);
+            with_app(|app| {
+                app.log.write(&format!(
+                    "start with Windows={} saved={saved}",
+                    !starts_with_windows
+                ))
+            });
+        }
+        Some(tray::Choice::ToggleExcluded(name)) => {
+            with_app(|app| {
+                app.tracker.toggle_excluded(&name);
+                app.log.write(&format!("exclusion changed for {name}"));
             });
         }
         Some(tray::Choice::OpenData) => {

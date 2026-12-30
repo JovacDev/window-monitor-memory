@@ -1,10 +1,10 @@
 //! Decides when a window is moved and when its monitor is remembered.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use crate::geometry::{find_monitor, Monitor};
-use crate::memory::Memory;
+use crate::memory::{Exclusions, Memory};
 
 /// Some apps restore their own position just after showing the window,
 /// so a placed window is watched for a moment.
@@ -35,16 +35,18 @@ struct Tracked {
 pub struct Tracker {
     windows: HashMap<WindowId, Tracked>,
     memory: Memory,
+    excluded: Exclusions,
     drag: Option<(WindowId, String)>,
     quiet_until: Option<Instant>,
     paused: bool,
 }
 
 impl Tracker {
-    pub fn new(memory: Memory) -> Self {
+    pub fn new(memory: Memory, excluded: Exclusions) -> Self {
         Self {
             windows: HashMap::new(),
             memory,
+            excluded,
             drag: None,
             quiet_until: None,
             paused: false,
@@ -67,6 +69,26 @@ impl Tracker {
                 window.awaiting = false;
             }
         }
+    }
+
+    /// Open and excluded apps, with whether each one is excluded.
+    pub fn apps(&self) -> BTreeMap<String, bool> {
+        let open = self.windows.values().map(|w| &w.app);
+        open.chain(self.excluded.iter())
+            .map(|app| (app.clone(), self.excluded.contains(app)))
+            .collect()
+    }
+
+    pub fn toggle_excluded(&mut self, app: &str) {
+        let _ = self.excluded.toggle(app);
+        for window in self.windows.values_mut().filter(|w| w.app == app) {
+            window.settling = None;
+            window.awaiting = false;
+        }
+    }
+
+    fn ignores(&self, app: &str) -> bool {
+        self.paused || self.excluded.contains(app)
     }
 
     pub fn settling_ids(&self) -> Vec<WindowId> {
@@ -106,7 +128,7 @@ impl Tracker {
         // dragging a browser tab out into its own window.
         let has_sibling = self.windows.values().any(|w| w.main && w.app == app);
         self.track(id, app, monitor, main);
-        if self.paused || has_sibling {
+        if self.ignores(app) || has_sibling {
             return None;
         }
         let Some(saved) = self.memory.get(app) else {
@@ -179,9 +201,7 @@ impl Tracker {
         if start.is_some_and(|s| s != monitor) {
             // An explicit choice, valid even if the old monitor is unplugged.
             window.awaiting = false;
-            if !self.paused {
-                self.remember(&app, monitor);
-            }
+            self.remember(&app, monitor);
         } else if self.quiet_until.is_none() {
             self.remember_if_connected(&app, monitor, monitors);
         }
@@ -259,12 +279,15 @@ impl Tracker {
             .memory
             .get(app)
             .is_some_and(|saved| find_monitor(saved, monitors).is_none());
-        if !self.paused && !saved_is_missing {
+        if !saved_is_missing {
             self.remember(app, monitor);
         }
     }
 
     fn remember(&mut self, app: &str, monitor: &str) {
+        if self.ignores(app) {
+            return;
+        }
         // A full disk must not stop the program: the choice still holds until exit.
         let _ = self.memory.set(app, monitor);
     }
@@ -295,7 +318,7 @@ mod tests {
     fn remembering(monitor: &str) -> Tracker {
         let mut memory = Memory::in_memory();
         memory.set(APP, monitor).unwrap();
-        Tracker::new(memory)
+        Tracker::new(memory, Exclusions::in_memory())
     }
 
     fn after(now: Instant, secs: u64) -> Instant {
@@ -305,7 +328,7 @@ mod tests {
     #[test]
     fn reopens_where_it_was_left() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
-        let mut t = Tracker::new(Memory::in_memory());
+        let mut t = Tracker::new(Memory::in_memory(), Exclusions::in_memory());
         assert_eq!(t.opened(1, APP, "1", true, &ms, now), None);
         t.drag_started(1, "1");
         t.drag_ended(1, "2", &ms);
@@ -316,7 +339,7 @@ mod tests {
     #[test]
     fn keyboard_moves_are_remembered() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
-        let mut t = Tracker::new(Memory::in_memory());
+        let mut t = Tracker::new(Memory::in_memory(), Exclusions::in_memory());
         t.opened(1, APP, "1", true, &ms, now);
         t.checked(1, "2", &ms, now);
         assert_eq!(t.remembered(APP), Some("2"));
@@ -387,6 +410,21 @@ mod tests {
         assert!(!t.quiet_ended(after(now, 1)));
         assert!(t.quiet_ended(after(now, 11)));
         assert_eq!(t.rebased(1, "1", &both, after(now, 11)), Some("2".into()));
+    }
+
+    #[test]
+    fn excluded_app_is_left_alone_until_included_again() {
+        let (ms, now) = (monitors(&["1", "2"]), Instant::now());
+        let mut t = remembering("2");
+        t.toggle_excluded(APP);
+        assert_eq!(t.opened(1, APP, "1", true, &ms, now), None);
+        t.drag_started(1, "2");
+        t.drag_ended(1, "1", &ms);
+        t.closed(1, Some("1"), &ms);
+        assert_eq!(t.remembered(APP), Some("2"));
+        assert_eq!(t.apps().get(APP), Some(&true));
+        t.toggle_excluded(APP);
+        assert_eq!(t.opened(2, APP, "1", true, &ms, now), Some("2".into()));
     }
 
     #[test]

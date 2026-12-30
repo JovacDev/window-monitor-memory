@@ -10,17 +10,42 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  lint:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: cargo test --locked -- --nocapture
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: cargo build --locked --release
+      - name: Start it and measure memory
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/window-monitor-memory.exe -PassThru
+          Start-Sleep 10
+          $p.Refresh()
+          if ($p.HasExited) { throw "The program closed by itself" }
+          "Working set {0:N1} MB, private {1:N1} MB, CPU {2:N3} s" -f ($p.WorkingSet64 / 1MB), ($p.PrivateMemorySize64 / 1MB), $p.CPU
+          Stop-Process $p
       - uses: actions/upload-artifact@v7
         with:
           name: window-monitor-memory
@@ -29,7 +54,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [lint, test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

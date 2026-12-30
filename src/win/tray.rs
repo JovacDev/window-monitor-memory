@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -10,9 +11,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use super::{wide, WM_TRAY};
 
 const LANG_SPANISH: u16 = 0x0A;
+const FIRST_APP: usize = 100;
 
 pub enum Choice {
     Pause,
+    Autostart,
+    ToggleExcluded(String),
     OpenData,
     Exit,
 }
@@ -44,17 +48,50 @@ pub fn remove(hwnd: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd)) };
 }
 
-pub fn menu(hwnd: HWND, paused: bool) -> Option<Choice> {
+pub fn menu(
+    hwnd: HWND,
+    paused: bool,
+    starts_with_windows: bool,
+    apps: &BTreeMap<String, bool>,
+) -> Option<Choice> {
     unsafe {
         let spanish = GetUserDefaultUILanguage() & 0x3FF == LANG_SPANISH;
         let label = |es: &str, en: &str| wide(if spanish { es } else { en });
         let menu = CreatePopupMenu();
-        let checked = if paused { MF_CHECKED } else { MF_UNCHECKED };
+        let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(
             menu,
-            MF_STRING | checked,
+            MF_STRING | check(paused),
             1,
             label("En pausa", "Paused").as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING | check(starts_with_windows),
+            4,
+            label("Iniciar con Windows", "Start with Windows").as_ptr(),
+        );
+        let excluded = CreatePopupMenu();
+        for (index, (app, is_excluded)) in apps.iter().enumerate() {
+            // A single "&" would be shown as an underline.
+            let name = wide(&app.replace('&', "&&"));
+            AppendMenuW(
+                excluded,
+                MF_STRING | check(*is_excluded),
+                FIRST_APP + index,
+                name.as_ptr(),
+            );
+        }
+        let state = if apps.is_empty() {
+            MF_GRAYED
+        } else {
+            MF_ENABLED
+        };
+        AppendMenuW(
+            menu,
+            MF_POPUP | state,
+            excluded as usize,
+            label("Excluir apps", "Exclude apps").as_ptr(),
         );
         AppendMenuW(
             menu,
@@ -83,7 +120,11 @@ pub fn menu(hwnd: HWND, paused: bool) -> Option<Choice> {
             1 => Some(Choice::Pause),
             2 => Some(Choice::OpenData),
             3 => Some(Choice::Exit),
-            _ => None,
+            4 => Some(Choice::Autostart),
+            id => (id as usize)
+                .checked_sub(FIRST_APP)
+                .and_then(|index| apps.keys().nth(index))
+                .map(|app| Choice::ToggleExcluded(app.clone())),
         }
     }
 }

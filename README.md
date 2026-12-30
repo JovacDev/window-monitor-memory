@@ -13,7 +13,9 @@ Reopens each Windows app on the monitor where you last left it. No zones, no res
 
 The program is not signed, so Windows may show "Windows protected your PC". You can check the source here, compare the published SHA-256, or build it yourself.
 
-Right-click the icon to pause it, open its data folder or exit.
+Right-click the icon to pause it, start it with Windows, exclude apps, open its data folder or exit. An app must be open to appear in the exclusion list.
+
+To uninstall, untick "Start with Windows", exit, and delete the `.exe` and `%LOCALAPPDATA%\WindowMonitorMemory`.
 
 ## How it behaves
 
@@ -56,7 +58,9 @@ Abre cada app de Windows en el monitor donde la dejaste por última vez. Sin zon
 
 El programa no está firmado, así que Windows puede mostrar «Windows protegió su PC». Puedes revisar aquí el código, comparar el SHA-256 publicado o compilarlo tú.
 
-Con clic derecho en el icono puedes pausarlo, abrir la carpeta de datos o salir.
+Con clic derecho en el icono puedes pausarlo, iniciarlo con Windows, excluir apps, abrir la carpeta de datos o salir. Para excluir una app, tiene que estar abierta.
+
+Para desinstalarlo, desmarca «Iniciar con Windows», sal y borra el `.exe` y `%LOCALAPPDATA%\WindowMonitorMemory`.
 
 - Solo actúa al abrirse una ventana; después puedes moverla con libertad.
 - La segunda ventana de una app ya abierta se queda donde se abra.
