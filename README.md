@@ -1,0 +1,71 @@
+# Window Monitor Memory
+
+Reopens each Windows app on the monitor where you last left it. No zones, no resizing, no setup.
+
+**[Español más abajo](#español)**
+
+> **Test version.** The automated tests use one screen split in two. It still needs testing on real multi-monitor setups.
+
+## Use
+
+1. Download `window-monitor-memory.exe` from [Releases](https://github.com/JovacDev/window-monitor-memory/releases) and open it. It lives next to the clock.
+2. Move an app to the monitor you want. From then on, it opens there.
+
+The program is not signed, so Windows may show "Windows protected your PC". You can check the source here, compare the published SHA-256, or build it yourself.
+
+Right-click the icon to pause it, open its data folder or exit.
+
+## How it behaves
+
+- It only acts when a window opens. After that, you can move it freely.
+- A second window of an app that is already open stays where it opens.
+- If the remembered monitor is disconnected, the app stays where it opens and its memory is kept.
+- Splash screens may still appear on the main monitor.
+
+## Limits
+
+- Microsoft Store apps that share one Windows process (such as Settings or Calculator) are ignored.
+- Apps running as administrator can only be moved if this program also runs as administrator.
+- You may see a window for an instant on the first monitor before it moves.
+
+## Privacy
+
+It makes no network connections. `%LOCALAPPDATA%\WindowMonitorMemory` stores executable names and monitor identifiers, plus a small diagnostic log. Window titles are never stored.
+
+## Contributing
+
+Issues and pull requests are welcome. With [Rust](https://rustup.rs) on Windows:
+
+```
+cargo test
+cargo build --release
+```
+
+The decisions live in `src/tracker.rs`, which has no Windows code and can be tested on any system. `tests/real_windows.rs` opens real windows, so close the program before running the tests.
+
+---
+
+## Español
+
+Abre cada app de Windows en el monitor donde la dejaste por última vez. Sin zonas, sin cambiar tamaños y sin configurar nada.
+
+> **Versión de pruebas.** Las pruebas automáticas usan una pantalla dividida en dos. Falta probarla en equipos con varios monitores reales.
+
+1. Descarga `window-monitor-memory.exe` desde [Releases](https://github.com/JovacDev/window-monitor-memory/releases) y ábrelo. Se queda junto al reloj.
+2. Mueve una app al monitor que quieras. A partir de ahí, se abrirá en ese.
+
+El programa no está firmado, así que Windows puede mostrar «Windows protegió su PC». Puedes revisar aquí el código, comparar el SHA-256 publicado o compilarlo tú.
+
+Con clic derecho en el icono puedes pausarlo, abrir la carpeta de datos o salir.
+
+- Solo actúa al abrirse una ventana; después puedes moverla con libertad.
+- La segunda ventana de una app ya abierta se queda donde se abra.
+- Si el monitor recordado no está conectado, no mueve la app y conserva lo recordado.
+- No mueve las apps de Microsoft Store que comparten proceso (Configuración, Calculadora…), ni las abiertas como administrador, salvo que él también lo esté.
+- No se conecta a internet ni guarda los títulos de las ventanas.
+
+Las incidencias y las PR son bienvenidas.
+
+## License
+
+[MIT](LICENSE)
