@@ -3,10 +3,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Which monitor each app was last left on, stored as `app<TAB>monitor` lines.
+use crate::geometry::{Frame, Place};
+
+/// Where each app was last left, stored as `app<TAB>monitor<TAB>frame` lines.
 pub struct Memory {
     path: Option<PathBuf>,
-    apps: BTreeMap<String, String>,
+    apps: BTreeMap<String, Place>,
 }
 
 impl Memory {
@@ -25,15 +27,21 @@ impl Memory {
         }
     }
 
-    pub fn get(&self, app: &str) -> Option<&str> {
-        self.apps.get(app).map(String::as_str)
+    pub fn get(&self, app: &str) -> Option<&Place> {
+        self.apps.get(app)
     }
 
-    pub fn set(&mut self, app: &str, monitor: &str) -> io::Result<()> {
-        if self.get(app) == Some(monitor) {
+    /// Without a frame, the one already saved is kept.
+    pub fn set(&mut self, app: &str, place: &Place) -> io::Result<()> {
+        let mut place = place.clone();
+        let saved = self.get(app);
+        if place.frame.is_none() {
+            place.frame = saved.and_then(|s| s.frame);
+        }
+        if saved == Some(&place) {
             return Ok(());
         }
-        self.apps.insert(app.to_owned(), monitor.to_owned());
+        self.apps.insert(app.to_owned(), place);
         self.save()
     }
 
@@ -44,7 +52,10 @@ impl Memory {
         let text: String = self
             .apps
             .iter()
-            .map(|(app, monitor)| format!("{app}\t{monitor}\n"))
+            .map(|(app, place)| {
+                let frame = place.frame.map(format_frame).unwrap_or_default();
+                format!("{app}\t{}{frame}\n", place.monitor)
+            })
             .collect();
         replace_file(path, &text)
     }
@@ -97,18 +108,46 @@ impl Exclusions {
 }
 
 /// Writes aside and renames, so a crash cannot leave a half-written file.
-fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
     fs::write(&temporary, text)?;
     fs::rename(&temporary, path)
 }
 
-fn parse(text: &str) -> BTreeMap<String, String> {
+fn parse(text: &str) -> BTreeMap<String, Place> {
     text.lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(app, monitor)| !app.is_empty() && !monitor.is_empty())
-        .map(|(app, monitor)| (app.to_owned(), monitor.to_owned()))
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let app = fields.next().filter(|f| !f.is_empty())?;
+            let monitor = fields.next().filter(|f| !f.is_empty())?;
+            let place = Place {
+                monitor: monitor.to_owned(),
+                frame: fields.next().and_then(parse_frame),
+            };
+            Some((app.to_owned(), place))
+        })
         .collect()
+}
+
+fn format_frame(f: Frame) -> String {
+    let state = if f.maximized { "maximized" } else { "normal" };
+    format!("\t{},{},{},{},{state}", f.left, f.top, f.width, f.height)
+}
+
+fn parse_frame(text: &str) -> Option<Frame> {
+    let mut fields = text.split(',');
+    let mut number = || fields.next()?.parse::<i32>().ok();
+    let (left, top, width, height) = (number()?, number()?, number()?, number()?);
+    // A hand-edited or damaged file must not produce impossible windows.
+    let sane = |n: i32| (-100_000..=100_000).contains(&n);
+    let valid = [left, top, width, height].into_iter().all(sane) && width > 0 && height > 0;
+    valid.then_some(Frame {
+        left,
+        top,
+        width,
+        height,
+        maximized: fields.next() == Some("maximized"),
+    })
 }
 
 #[cfg(test)]
@@ -121,9 +160,18 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("apps.tsv");
         let mut memory = Memory::load(path.clone());
-        memory.set("discord.exe", "one").unwrap();
-        memory.set("discord.exe", "two").unwrap();
-        assert_eq!(Memory::load(path).get("discord.exe"), Some("two"));
+        let place = Place {
+            monitor: "two".into(),
+            frame: Some(Frame {
+                left: -7,
+                top: 10,
+                width: 800,
+                height: 600,
+                maximized: true,
+            }),
+        };
+        memory.set("discord.exe", &place).unwrap();
+        assert_eq!(Memory::load(path).get("discord.exe"), Some(&place));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -144,5 +192,7 @@ mod tests {
     fn ignores_damaged_lines() {
         let apps = parse("broken\n\tx\nok.exe\tmonitor\n");
         assert_eq!(apps.len(), 1);
+        let apps = parse("a.exe\tm\t1,2,0,5,normal\nb.exe\tm\t1,2\n");
+        assert!(apps.values().all(|place| place.frame.is_none()));
     }
 }

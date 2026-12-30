@@ -49,6 +49,66 @@ pub struct Monitor {
     pub work: Rect,
 }
 
+/// Invisible borders make snapped windows stick out of the screen by this much at most.
+const OVERHANG: i32 = 16;
+/// Differences below this come from rounding, not from someone resizing the window.
+const TOLERANCE: i32 = 2;
+
+/// Position inside a monitor's work area, so it stays valid if monitors are rearranged.
+/// For a maximized window, it is the position it returns to when restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl Frame {
+    pub fn of(window: &Rect, work: &Rect, maximized: bool) -> Self {
+        Self {
+            left: window.left - work.left,
+            top: window.top - work.top,
+            width: window.width(),
+            height: window.height(),
+            maximized,
+        }
+    }
+
+    pub fn rect_on(&self, work: &Rect) -> Rect {
+        let left = work.left + self.left;
+        let top = work.top + self.top;
+        let rect = Rect::new(left, top, left + self.width, top + self.height);
+        let allowed = Rect::new(
+            work.left - OVERHANG,
+            work.top - OVERHANG,
+            work.right + OVERHANG,
+            work.bottom + OVERHANG,
+        );
+        if fit(&rect, &allowed) == rect {
+            rect
+        } else {
+            fit(&rect, work)
+        }
+    }
+
+    pub fn is_near(&self, other: &Frame) -> bool {
+        let near = |a: i32, b: i32| (a - b).abs() <= TOLERANCE;
+        near(self.left, other.left)
+            && near(self.top, other.top)
+            && near(self.width, other.width)
+            && near(self.height, other.height)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub monitor: String,
+    /// Missing in entries saved by versions that only knew the monitor.
+    pub frame: Option<Frame>,
+}
+
 /// The monitor holding most of the window, or the nearest one if it is off-screen.
 pub fn monitor_of<'a>(window: &Rect, monitors: &'a [Monitor]) -> Option<&'a Monitor> {
     monitors
@@ -144,6 +204,16 @@ mod tests {
             &to,
         );
         assert_eq!(moved, to);
+    }
+
+    #[test]
+    fn frame_returns_to_the_same_spot_and_fits_smaller_monitors() {
+        let work = Rect::new(1920, 0, 3840, 1040);
+        let snapped = Rect::new(1913, 0, 2887, 1047);
+        let frame = Frame::of(&snapped, &work, false);
+        assert_eq!(frame.rect_on(&work), snapped);
+        let small = Rect::new(0, 0, 800, 600);
+        assert_eq!(frame.rect_on(&small), small);
     }
 
     #[test]

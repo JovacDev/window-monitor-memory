@@ -19,13 +19,15 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use log::Log;
-use window_monitor_memory::geometry::{monitor_of, Monitor};
-use window_monitor_memory::memory::{Exclusions, Memory};
+use window_monitor_memory::geometry::{monitor_of, Frame, Monitor, Place};
+use window_monitor_memory::memory::{replace_file, Exclusions, Memory};
 use window_monitor_memory::tracker::Tracker;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_DEFERRED_EVENT: u32 = WM_APP + 2;
 const TIMER: usize = 1;
+const SETTINGS_FILE: &str = "settings.txt";
+const RESTORE_FRAME: &str = "remember_size_and_position=true";
 const IDLE_MS: u32 = 1000;
 const SETTLING_MS: u32 = 250;
 
@@ -109,6 +111,9 @@ pub fn run() {
             main_window,
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         };
+        let settings = std::fs::read_to_string(app.data_dir.join(SETTINGS_FILE));
+        let restores_frame = settings.is_ok_and(|s| s.lines().any(|l| l.trim() == RESTORE_FRAME));
+        app.tracker.set_restores_frame(restores_frame);
         app.log.write(&format!(
             "started v{} with {} monitor(s)",
             env!("CARGO_PKG_VERSION"),
@@ -209,11 +214,20 @@ unsafe extern "system" fn window_proc(
 
 /// The menu runs its own message loop, so the state must be free while it is open.
 unsafe fn show_menu(hwnd: HWND) {
-    let Some((paused, apps)) = with_app(|app| (app.tracker.paused(), app.tracker.apps())) else {
+    let state = with_app(|app| tray::State {
+        paused: app.tracker.paused(),
+        restores_frame: app.tracker.restores_frame(),
+        starts_with_windows: autostart::is_enabled(autostart::ENTRY),
+        apps: app.tracker.apps(),
+    });
+    let Some(state) = state else {
         return;
     };
-    let starts_with_windows = autostart::is_enabled(autostart::ENTRY);
-    match tray::menu(hwnd, paused, starts_with_windows, &apps) {
+    let (paused, starts_with_windows) = (state.paused, state.starts_with_windows);
+    match tray::menu(hwnd, &state) {
+        Some(tray::Choice::RestoreFrame) => {
+            with_app(|app| app.set_restores_frame(!state.restores_frame));
+        }
         Some(tray::Choice::Pause) => {
             with_app(|app| {
                 app.tracker.set_paused(!paused);
@@ -248,18 +262,35 @@ unsafe fn show_menu(hwnd: HWND) {
 }
 
 impl App {
-    fn monitor_id(&self, hwnd: HWND) -> Option<String> {
-        let rect = window::restored_or_current_rect(hwnd)?;
-        monitor_of(&rect, &self.monitors).map(|m| m.id.clone())
+    fn place(&self, hwnd: HWND) -> Option<Place> {
+        let state = window::state(hwnd)?;
+        let monitor = monitor_of(&state.current, &self.monitors)?;
+        let restored_on = monitor_of(&state.restored, &self.monitors)?;
+        Some(Place {
+            monitor: monitor.id.clone(),
+            frame: Some(Frame::of(
+                &state.restored,
+                &restored_on.work,
+                state.maximized,
+            )),
+        })
+    }
+
+    fn set_restores_frame(&mut self, enabled: bool) {
+        self.tracker.set_restores_frame(enabled);
+        let text = if enabled { RESTORE_FRAME } else { "" };
+        let saved = replace_file(&self.data_dir.join(SETTINGS_FILE), text).is_ok();
+        self.log
+            .write(&format!("remember size={enabled} saved={saved}"));
     }
 
     fn window_existing(&mut self, hwnd: HWND) {
         if !window::is_app_window(hwnd) || window::is_cloaked(hwnd) {
             return;
         }
-        if let (Some(app), Some(monitor)) = (window::app_name(hwnd), self.monitor_id(hwnd)) {
+        if let (Some(app), Some(place)) = (window::app_name(hwnd), self.place(hwnd)) {
             self.tracker
-                .existing(hwnd as isize, &app, &monitor, window::is_main(hwnd));
+                .existing(hwnd as isize, &app, &place, window::is_main(hwnd));
         }
     }
 
@@ -268,18 +299,18 @@ impl App {
         match event {
             EVENT_OBJECT_SHOW => self.window_opened(hwnd),
             EVENT_OBJECT_HIDE => {
-                let monitor = self.monitor_id(hwnd);
-                self.tracker.closed(id, monitor.as_deref(), &self.monitors);
+                let place = self.place(hwnd);
+                self.tracker.closed(id, place.as_ref(), &self.monitors);
             }
             EVENT_OBJECT_DESTROY => self.tracker.closed(id, None, &self.monitors),
             EVENT_SYSTEM_MOVESIZESTART => {
-                if let Some(monitor) = self.monitor_id(hwnd) {
-                    self.tracker.drag_started(id, &monitor);
+                if let Some(place) = self.place(hwnd) {
+                    self.tracker.drag_started(id, &place);
                 }
             }
             EVENT_SYSTEM_MOVESIZEEND => {
-                if let Some(monitor) = self.monitor_id(hwnd) {
-                    self.tracker.drag_ended(id, &monitor, &self.monitors);
+                if let Some(place) = self.place(hwnd) {
+                    self.tracker.drag_ended(id, &place, &self.monitors);
                 }
             }
             _ => {}
@@ -290,20 +321,20 @@ impl App {
         if !window::is_app_window(hwnd) {
             return;
         }
-        let (Some(app), Some(monitor)) = (window::app_name(hwnd), self.monitor_id(hwnd)) else {
+        let (Some(app), Some(place)) = (window::app_name(hwnd), self.place(hwnd)) else {
             return;
         };
         let main = window::is_main(hwnd);
         let target = self.tracker.opened(
             hwnd as isize,
             &app,
-            &monitor,
+            &place,
             main,
             &self.monitors,
             Instant::now(),
         );
         self.log.write(&format!(
-            "opened {app} main={main} on {monitor}, remembered {:?}",
+            "opened {app} main={main} at {place:?}, remembered {:?}",
             self.tracker.remembered(&app)
         ));
         if let Some(target) = target {
@@ -312,14 +343,21 @@ impl App {
         self.adjust_timer();
     }
 
-    fn move_to(&mut self, hwnd: HWND, target: &str) {
-        let from = window::restored_or_current_rect(hwnd)
-            .and_then(|rect| monitor_of(&rect, &self.monitors));
-        let to = self.monitors.iter().find(|m| m.id == target);
-        if let (Some(from), Some(to)) = (from, to) {
-            let sent = window::move_between(hwnd, from, to);
-            self.log.write(&format!("moving to {target}: sent={sent}"));
-        }
+    fn move_to(&mut self, hwnd: HWND, target: &Place) {
+        let Some(to) = self.monitors.iter().find(|m| m.id == target.monitor) else {
+            return;
+        };
+        let sent = match &target.frame {
+            Some(frame) => window::apply(hwnd, &frame.rect_on(&to.work), frame.maximized),
+            None => window::state(hwnd)
+                .and_then(|state| {
+                    let from = monitor_of(&state.current, &self.monitors)?;
+                    Some(window::move_between(hwnd, &state, from, to))
+                })
+                .unwrap_or(false),
+        };
+        self.log
+            .write(&format!("moving to {target:?}: sent={sent}"));
     }
 
     fn tick(&mut self) {
@@ -328,10 +366,10 @@ impl App {
             self.monitors = monitors::connected();
             for id in self.tracker.window_ids() {
                 let hwnd = id as HWND;
-                let Some(monitor) = self.monitor_id(hwnd) else {
+                let Some(place) = self.place(hwnd) else {
                     continue;
                 };
-                if let Some(target) = self.tracker.rebased(id, &monitor, &self.monitors, now) {
+                if let Some(target) = self.tracker.rebased(id, &place, &self.monitors, now) {
                     self.move_to(hwnd, &target);
                 }
             }
@@ -344,10 +382,10 @@ impl App {
             }
             for id in ids {
                 let hwnd = id as HWND;
-                let Some(monitor) = self.monitor_id(hwnd) else {
+                let Some(place) = self.place(hwnd) else {
                     continue;
                 };
-                if let Some(target) = self.tracker.checked(id, &monitor, &self.monitors, now) {
+                if let Some(target) = self.tracker.checked(id, &place, &self.monitors, now) {
                     self.move_to(hwnd, &target);
                 }
             }

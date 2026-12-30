@@ -1,6 +1,7 @@
 //! Runs the real program against real windows, with one screen split in two.
 #![cfg(windows)]
 
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -92,49 +93,110 @@ fn move_to(hwnd: HWND, x: i32) {
     }
 }
 
-#[test]
-fn a_closed_window_reopens_on_its_last_monitor() {
-    let dir = std::env::temp_dir().join(format!("wmm-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("apps.tsv");
-    let log = dir.join("log.txt");
-    let _program = Running(
-        Command::new(env!("CARGO_BIN_EXE_window-monitor-memory"))
-            .env("WMM_DATA_DIR", &dir)
-            .env("WMM_TEST_SPLIT", "1")
-            .spawn()
-            .unwrap(),
-    );
-    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
-    let saved = |monitor: &str| {
-        read(&state)
+fn rect_of(hwnd: HWND) -> [i32; 4] {
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut r);
+        [r.left, r.top, r.right - r.left, r.bottom - r.top]
+    }
+}
+
+struct Session {
+    dir: PathBuf,
+    _program: Running,
+}
+
+impl Session {
+    fn start(name: &str, settings: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wmm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.txt"), settings).unwrap();
+        let program = Running(
+            Command::new(env!("CARGO_BIN_EXE_window-monitor-memory"))
+                .env("WMM_DATA_DIR", &dir)
+                .env("WMM_TEST_SPLIT", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let session = Self {
+            dir,
+            _program: program,
+        };
+        wait_until("program start", || {
+            session.read("log.txt").contains("started")
+        });
+        pump(Duration::from_millis(500));
+        session
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.dir.join(file)).unwrap_or_default()
+    }
+
+    fn saved(&self, text: &str) -> bool {
+        self.read("apps.tsv")
             .lines()
-            .any(|l| l.starts_with("real_windows") && l.ends_with(monitor))
-    };
+            .any(|l| l.starts_with("real_windows") && l.contains(text))
+    }
+
+    fn close(&self, hwnd: HWND, expected: &str) {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        wait_until(expected, || self.saved(expected));
+        unsafe { DestroyWindow(hwnd) };
+        pump(Duration::from_millis(300));
+    }
+}
+
+/// One test, because only one copy of the program can run at a time.
+#[test]
+fn windows_reopen_where_they_were_left() {
     let middle = unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2;
+    only_the_monitor(middle);
+    size_position_and_maximized(middle);
+}
 
-    wait_until("program start", || read(&log).contains("started"));
-    pump(Duration::from_millis(500));
-
+fn only_the_monitor(middle: i32) {
+    let session = Session::start("monitor", "");
     let first = open_window(20);
-    wait_until("first window learned", || saved("\tleft"));
-
+    wait_until("first window learned", || session.saved("\tleft\t"));
     move_to(first, middle + 20);
-    unsafe { ShowWindow(first, SW_HIDE) };
-    wait_until("move remembered", || saved("\tright"));
-    unsafe { DestroyWindow(first) };
-    pump(Duration::from_millis(300));
+    session.close(first, "\tright\t");
 
     let second = open_window(20);
     wait_until("window placed", || left_of(second) >= middle);
-    assert_eq!(left_of(second), middle + 20, "offset is kept");
+    assert_eq!(rect_of(second), [middle + 20, 40, 420, 420]);
 
     // Some applications restore their own position right after opening.
     move_to(second, 20);
     wait_until("window placed again", || left_of(second) >= middle);
 
     pump(Duration::from_secs(4));
-    assert!(saved("\tright"));
-    println!("{}", read(&log));
+    assert!(session.saved("\tright\t"));
+    println!("{}", session.read("log.txt"));
     unsafe { DestroyWindow(second) };
+}
+
+fn size_position_and_maximized(middle: i32) {
+    let session = Session::start("size", "remember_size_and_position=true");
+    let chosen = [middle + 30, 60, 450, 480];
+    let first = open_window(20);
+    wait_until("first window learned", || session.saved("\tleft\t"));
+    let [x, y, width, height] = chosen;
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe { SetWindowPos(first, null_mut(), x, y, width, height, flags) };
+    session.close(first, "\tright\t30,60,450,480,normal");
+
+    let second = open_window(20);
+    wait_until("size and position restored", || rect_of(second) == chosen);
+    pump(Duration::from_secs(4));
+    unsafe { ShowWindow(second, SW_MAXIMIZE) };
+    session.close(second, ",maximized");
+
+    let third = open_window(20);
+    wait_until("maximized again", || unsafe { IsZoomed(third) } != 0);
+    pump(Duration::from_millis(500));
+    unsafe { ShowWindow(third, SW_RESTORE) };
+    assert_eq!(rect_of(third), chosen, "restores to the remembered size");
+    println!("{}", session.read("log.txt"));
+    unsafe { DestroyWindow(third) };
 }

@@ -1,6 +1,6 @@
 # Window Monitor Memory
 
-Reopens each Windows app on the monitor where you last left it. No zones, no resizing, no setup.
+Reopens each Windows app on the monitor where you last left it. No zones and no setup. Optionally, with the same size and position too.
 
 **[Español más abajo](#español)**
 
@@ -20,6 +20,7 @@ To uninstall, untick "Start with Windows", exit, and delete the `.exe` and `%LOC
 ## How it behaves
 
 - It only acts when a window opens. After that, you can move it freely.
+- "Remember size and position too" in the icon menu also restores the size, the position and whether the window was maximized. It is off by default.
 - A second window of an app that is already open stays where it opens.
 - If the remembered monitor is disconnected, the app stays where it opens and its memory is kept.
 - Splash screens may still appear on the main monitor.
@@ -32,7 +33,7 @@ To uninstall, untick "Start with Windows", exit, and delete the `.exe` and `%LOC
 
 ## Privacy
 
-It makes no network connections. `%LOCALAPPDATA%\WindowMonitorMemory` stores executable names and monitor identifiers, plus a small diagnostic log. Window titles are never stored.
+It makes no network connections. `%LOCALAPPDATA%\WindowMonitorMemory` stores executable names, monitor identifiers and window positions and sizes, plus a small diagnostic log. Window titles are never stored.
 
 ## Contributing
 
@@ -49,7 +50,7 @@ The decisions live in `src/tracker.rs`, which has no Windows code and can be tes
 
 ## Español
 
-Abre cada app de Windows en el monitor donde la dejaste por última vez. Sin zonas, sin cambiar tamaños y sin configurar nada.
+Abre cada app de Windows en el monitor donde la dejaste por última vez. Sin zonas y sin configurar nada. Si quieres, también con el mismo tamaño y posición.
 
 > **Versión de pruebas.** Las pruebas automáticas usan una pantalla dividida en dos. Falta probarla en equipos con varios monitores reales.
 
@@ -63,6 +64,7 @@ Con clic derecho en el icono puedes pausarlo, iniciarlo con Windows, excluir app
 Para desinstalarlo, desmarca «Iniciar con Windows», sal y borra el `.exe` y `%LOCALAPPDATA%\WindowMonitorMemory`.
 
 - Solo actúa al abrirse una ventana; después puedes moverla con libertad.
+- «Recordar también tamaño y posición», en el menú del icono, recupera además el tamaño, la posición y si estaba maximizada. Viene desactivado.
 - La segunda ventana de una app ya abierta se queda donde se abra.
 - Si el monitor recordado no está conectado, no mueve la app y conserva lo recordado.
 - No mueve las apps de Microsoft Store que comparten proceso (Configuración, Calculadora…), ni las abiertas como administrador, salvo que él también lo esté.

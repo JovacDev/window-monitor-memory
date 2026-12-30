@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use crate::geometry::{find_monitor, Monitor};
+use crate::geometry::{find_monitor, Frame, Monitor, Place};
 use crate::memory::{Exclusions, Memory};
 
 /// Some apps restore their own position just after showing the window,
@@ -18,14 +18,14 @@ const QUIET: Duration = Duration::from_secs(10);
 pub type WindowId = isize;
 
 struct Settling {
-    target: String,
+    target: Place,
     until: Instant,
     moves: u32,
 }
 
 struct Tracked {
     app: String,
-    monitor: String,
+    place: Place,
     main: bool,
     settling: Option<Settling>,
     /// Opened while its remembered monitor was disconnected.
@@ -36,9 +36,10 @@ pub struct Tracker {
     windows: HashMap<WindowId, Tracked>,
     memory: Memory,
     excluded: Exclusions,
-    drag: Option<(WindowId, String)>,
+    drag: Option<(WindowId, Place)>,
     quiet_until: Option<Instant>,
     paused: bool,
+    restores_frame: bool,
 }
 
 impl Tracker {
@@ -50,11 +51,21 @@ impl Tracker {
             drag: None,
             quiet_until: None,
             paused: false,
+            restores_frame: false,
         }
     }
 
-    pub fn remembered(&self, app: &str) -> Option<&str> {
+    pub fn remembered(&self, app: &str) -> Option<&Place> {
         self.memory.get(app)
+    }
+
+    pub fn restores_frame(&self) -> bool {
+        self.restores_frame
+    }
+
+    /// Frames are always learned; this only decides whether they are used.
+    pub fn set_restores_frame(&mut self, restores_frame: bool) {
+        self.restores_frame = restores_frame;
     }
 
     pub fn paused(&self) -> bool {
@@ -104,117 +115,109 @@ impl Tracker {
     }
 
     /// A window that was already open when the program started: learn, never move.
-    pub fn existing(&mut self, id: WindowId, app: &str, monitor: &str, main: bool) {
-        self.track(id, app, monitor, main);
+    pub fn existing(&mut self, id: WindowId, app: &str, place: &Place, main: bool) {
+        self.track(id, app, place, main);
         if main && self.memory.get(app).is_none() {
-            self.remember(app, monitor);
+            self.remember(app, place, main);
         }
     }
 
-    /// Returns the monitor the new window must be moved to, if any.
+    /// Returns where the new window must be moved to, if anywhere.
     pub fn opened(
         &mut self,
         id: WindowId,
         app: &str,
-        monitor: &str,
+        place: &Place,
         main: bool,
         monitors: &[Monitor],
         now: Instant,
-    ) -> Option<String> {
+    ) -> Option<Place> {
         if self.windows.contains_key(&id) {
             return None;
         }
         // Second windows stay where they open: moving them would break
         // dragging a browser tab out into its own window.
         let has_sibling = self.windows.values().any(|w| w.main && w.app == app);
-        self.track(id, app, monitor, main);
+        self.track(id, app, place, main);
         if self.ignores(app) || has_sibling {
             return None;
         }
-        let Some(saved) = self.memory.get(app) else {
+        if self.memory.get(app).is_none() {
             if main {
-                self.remember(app, monitor);
+                self.remember(app, place, main);
             }
             return None;
-        };
-        let target = find_monitor(saved, monitors).map(|m| m.id.clone());
-        let window = self.windows.get_mut(&id)?;
-        let Some(target) = target else {
-            window.awaiting = true;
+        }
+        let Some(target) = self.target(app, main, monitors) else {
+            self.windows.get_mut(&id)?.awaiting = true;
             return None;
         };
-        let needs_move = target != monitor;
-        window.settling = Some(Settling {
-            target: target.clone(),
-            until: now + SETTLE,
-            moves: u32::from(needs_move),
-        });
-        needs_move.then_some(target)
+        self.settle(id, target, place, now)
     }
 
-    /// Periodic check of one window. Returns the monitor it must be moved to, if any.
+    /// Periodic check of one window. Returns where it must be moved to, if anywhere.
     pub fn checked(
         &mut self,
         id: WindowId,
-        monitor: &str,
+        place: &Place,
         monitors: &[Monitor],
         now: Instant,
-    ) -> Option<String> {
+    ) -> Option<Place> {
         let quiet = self.quiet_until.is_some();
         let dragging = self.drag.as_ref().is_some_and(|(d, _)| *d == id);
         let window = self.windows.get_mut(&id)?;
         if let Some(settling) = &mut window.settling {
             if now < settling.until {
-                if monitor != settling.target && settling.moves < MAX_MOVES {
+                if strayed(place, &settling.target) && settling.moves < MAX_MOVES {
                     settling.moves += 1;
                     return Some(settling.target.clone());
                 }
                 return None;
             }
             window.settling = None;
-            window.monitor = monitor.to_owned();
+            window.place = place.clone();
             return None;
         }
-        if quiet || dragging || window.monitor == monitor {
+        if quiet || dragging || window.place == *place {
             return None;
         }
-        window.monitor = monitor.to_owned();
-        let app = window.app.clone();
-        self.remember_if_connected(&app, monitor, monitors);
+        window.place = place.clone();
+        let (app, main) = (window.app.clone(), window.main);
+        self.remember_if_connected(&app, place, main, monitors);
         None
     }
 
-    pub fn drag_started(&mut self, id: WindowId, monitor: &str) {
-        self.drag = Some((id, monitor.to_owned()));
+    pub fn drag_started(&mut self, id: WindowId, place: &Place) {
+        self.drag = Some((id, place.clone()));
         if let Some(window) = self.windows.get_mut(&id) {
             window.settling = None;
         }
     }
 
-    pub fn drag_ended(&mut self, id: WindowId, monitor: &str, monitors: &[Monitor]) {
-        let start = self.drag.take().filter(|(d, _)| *d == id).map(|(_, m)| m);
+    pub fn drag_ended(&mut self, id: WindowId, place: &Place, monitors: &[Monitor]) {
+        let start = self.drag.take().filter(|(d, _)| *d == id).map(|(_, p)| p);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        window.monitor = monitor.to_owned();
-        let app = window.app.clone();
-        if start.is_some_and(|s| s != monitor) {
+        window.place = place.clone();
+        let (app, main) = (window.app.clone(), window.main);
+        if start.is_some_and(|s| s.monitor != place.monitor) {
             // An explicit choice, valid even if the old monitor is unplugged.
             window.awaiting = false;
-            self.remember(&app, monitor);
+            self.remember(&app, place, main);
         } else if self.quiet_until.is_none() {
-            self.remember_if_connected(&app, monitor, monitors);
+            self.remember_if_connected(&app, place, main, monitors);
         }
     }
 
-    /// `monitor` is `None` when the window is already gone.
-    pub fn closed(&mut self, id: WindowId, monitor: Option<&str>, monitors: &[Monitor]) {
+    /// `place` is `None` when the window is already gone.
+    pub fn closed(&mut self, id: WindowId, place: Option<&Place>, monitors: &[Monitor]) {
         let Some(window) = self.windows.remove(&id) else {
             return;
         };
-        let Some(monitor) = monitor else { return };
-        if window.settling.is_none() && self.quiet_until.is_none() && window.monitor != monitor {
-            self.remember_if_connected(&window.app, monitor, monitors);
+        let Some(place) = place else { return };
+        if window.settling.is_none() && self.quiet_until.is_none() && window.place != *place {
+            self.remember_if_connected(&window.app, place, window.main, monitors);
         }
     }
 
@@ -232,41 +235,61 @@ impl Tracker {
         false
     }
 
-    /// Accepts the current position without remembering it. Returns the monitor
-    /// a window was waiting for, if it has just been connected.
+    /// Accepts the current position without remembering it. Returns the place
+    /// a window was waiting for, if its monitor has just been connected.
     pub fn rebased(
         &mut self,
         id: WindowId,
-        monitor: &str,
+        place: &Place,
         monitors: &[Monitor],
         now: Instant,
-    ) -> Option<String> {
+    ) -> Option<Place> {
         let window = self.windows.get_mut(&id)?;
-        window.monitor = monitor.to_owned();
+        window.place = place.clone();
         if !window.awaiting {
             return None;
         }
-        let target = find_monitor(self.memory.get(&window.app)?, monitors)?
-            .id
-            .clone();
-        window.awaiting = false;
-        if target == monitor {
-            return None;
-        }
-        window.settling = Some(Settling {
-            target: target.clone(),
-            until: now + SETTLE,
-            moves: 1,
-        });
-        Some(target)
+        let (app, main) = (window.app.clone(), window.main);
+        let target = self.target(&app, main, monitors)?;
+        self.windows.get_mut(&id)?.awaiting = false;
+        self.settle(id, target, place, now)
     }
 
-    fn track(&mut self, id: WindowId, app: &str, monitor: &str, main: bool) {
+    /// The remembered place, adapted to the monitor as it is now.
+    fn target(&self, app: &str, main: bool, monitors: &[Monitor]) -> Option<Place> {
+        let saved = self.memory.get(app)?;
+        let monitor = find_monitor(&saved.monitor, monitors)?;
+        let frame = saved.frame.filter(|_| main && self.restores_frame);
+        Some(Place {
+            monitor: monitor.id.clone(),
+            frame: frame.map(|f| Frame::of(&f.rect_on(&monitor.work), &monitor.work, f.maximized)),
+        })
+    }
+
+    fn settle(
+        &mut self,
+        id: WindowId,
+        target: Place,
+        current: &Place,
+        now: Instant,
+    ) -> Option<Place> {
+        let maximized = |p: &Place| p.frame.is_some_and(|f| f.maximized);
+        let needs_move = strayed(current, &target)
+            || (target.frame.is_some() && maximized(&target) != maximized(current));
+        self.windows.get_mut(&id)?.settling = Some(Settling {
+            target: target.clone(),
+            until: now + SETTLE,
+            moves: u32::from(needs_move),
+        });
+        needs_move.then_some(target)
+    }
+
+    fn track(&mut self, id: WindowId, app: &str, place: &Place, main: bool) {
         self.windows.insert(
             id,
             Tracked {
                 app: app.to_owned(),
-                monitor: monitor.to_owned(),
+                place: place.clone(),
                 main,
                 settling: None,
                 awaiting: false,
@@ -274,22 +297,47 @@ impl Tracker {
         );
     }
 
-    fn remember_if_connected(&mut self, app: &str, monitor: &str, monitors: &[Monitor]) {
+    fn remember_if_connected(
+        &mut self,
+        app: &str,
+        place: &Place,
+        main: bool,
+        monitors: &[Monitor],
+    ) {
         let saved_is_missing = self
             .memory
             .get(app)
-            .is_some_and(|saved| find_monitor(saved, monitors).is_none());
+            .is_some_and(|saved| find_monitor(&saved.monitor, monitors).is_none());
         if !saved_is_missing {
-            self.remember(app, monitor);
+            self.remember(app, place, main);
         }
     }
 
-    fn remember(&mut self, app: &str, monitor: &str) {
+    fn remember(&mut self, app: &str, place: &Place, main: bool) {
         if self.ignores(app) {
             return;
         }
+        let place = Place {
+            monitor: place.monitor.clone(),
+            // The size of a splash screen says nothing about the main window.
+            frame: place.frame.filter(|_| main),
+        };
         // A full disk must not stop the program: the choice still holds until exit.
-        let _ = self.memory.set(app, monitor);
+        let _ = self.memory.set(app, &place);
+    }
+}
+
+/// Whether a window being placed has ended up somewhere else.
+///
+/// A change of maximized state is not counted: right after opening it is most
+/// likely the user pressing the button, and undoing it would be infuriating.
+fn strayed(current: &Place, target: &Place) -> bool {
+    if current.monitor != target.monitor {
+        return true;
+    }
+    match (current.frame, target.frame) {
+        (Some(now), Some(wanted)) => !now.maximized && !wanted.maximized && !now.is_near(&wanted),
+        _ => false,
     }
 }
 
@@ -317,8 +365,36 @@ mod tests {
 
     fn remembering(monitor: &str) -> Tracker {
         let mut memory = Memory::in_memory();
-        memory.set(APP, monitor).unwrap();
+        memory.set(APP, &only(monitor)).unwrap();
         Tracker::new(memory, Exclusions::in_memory())
+    }
+
+    fn only(monitor: &str) -> Place {
+        Place {
+            monitor: monitor.into(),
+            frame: None,
+        }
+    }
+
+    fn framed(monitor: &str, left: i32, width: i32, maximized: bool) -> Place {
+        Place {
+            monitor: monitor.into(),
+            frame: Some(Frame {
+                left,
+                top: 50,
+                width,
+                height: 600,
+                maximized,
+            }),
+        }
+    }
+
+    fn at(monitor: &str) -> Place {
+        framed(monitor, 50, 800, false)
+    }
+
+    fn monitor(tracker: &Tracker) -> Option<&str> {
+        tracker.remembered(APP).map(|p| p.monitor.as_str())
     }
 
     fn after(now: Instant, secs: u64) -> Instant {
@@ -329,87 +405,93 @@ mod tests {
     fn reopens_where_it_was_left() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = Tracker::new(Memory::in_memory(), Exclusions::in_memory());
-        assert_eq!(t.opened(1, APP, "1", true, &ms, now), None);
-        t.drag_started(1, "1");
-        t.drag_ended(1, "2", &ms);
-        t.closed(1, Some("2"), &ms);
-        assert_eq!(t.opened(2, APP, "1", true, &ms, now), Some("2".into()));
+        assert_eq!(t.opened(1, APP, &at("1"), true, &ms, now), None);
+        t.drag_started(1, &at("1"));
+        t.drag_ended(1, &at("2"), &ms);
+        t.closed(1, Some(&at("2")), &ms);
+        assert_eq!(t.opened(2, APP, &at("1"), true, &ms, now), Some(only("2")));
     }
 
     #[test]
     fn keyboard_moves_are_remembered() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = Tracker::new(Memory::in_memory(), Exclusions::in_memory());
-        t.opened(1, APP, "1", true, &ms, now);
-        t.checked(1, "2", &ms, now);
-        assert_eq!(t.remembered(APP), Some("2"));
+        t.opened(1, APP, &at("1"), true, &ms, now);
+        t.checked(1, &at("2"), &ms, now);
+        assert_eq!(monitor(&t), Some("2"));
     }
 
     #[test]
     fn insists_when_the_app_moves_itself_back_but_not_forever() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
-        t.opened(1, APP, "1", true, &ms, now);
+        t.opened(1, APP, &at("1"), true, &ms, now);
         let moves = (0..10)
-            .filter(|_| t.checked(1, "1", &ms, now).is_some())
+            .filter(|_| t.checked(1, &at("1"), &ms, now).is_some())
             .count();
         assert_eq!(moves as u32, MAX_MOVES - 1);
-        t.checked(1, "1", &ms, after(now, 4));
-        assert_eq!(t.remembered(APP), Some("2"));
+        t.checked(1, &at("1"), &ms, after(now, 4));
+        assert_eq!(monitor(&t), Some("2"));
     }
 
     #[test]
     fn dragging_wins_over_placing() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
-        t.opened(1, APP, "1", true, &ms, now);
-        t.drag_started(1, "2");
-        assert_eq!(t.checked(1, "1", &ms, now), None);
-        t.drag_ended(1, "1", &ms);
-        assert_eq!(t.remembered(APP), Some("1"));
+        t.opened(1, APP, &at("1"), true, &ms, now);
+        t.drag_started(1, &at("2"));
+        assert_eq!(t.checked(1, &at("1"), &ms, now), None);
+        t.drag_ended(1, &at("1"), &ms);
+        assert_eq!(monitor(&t), Some("1"));
     }
 
     #[test]
     fn small_startup_window_does_not_block_the_main_one() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
-        t.opened(1, APP, "1", false, &ms, now);
-        assert_eq!(t.opened(2, APP, "1", true, &ms, now), Some("2".into()));
+        t.opened(1, APP, &at("1"), false, &ms, now);
+        assert_eq!(t.opened(2, APP, &at("1"), true, &ms, now), Some(only("2")));
     }
 
     #[test]
     fn second_window_stays_where_it_opens() {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
-        t.existing(1, APP, "2", true);
-        assert_eq!(t.opened(2, APP, "1", true, &ms, now), None);
-        assert_eq!(t.remembered(APP), Some("2"));
+        t.existing(1, APP, &at("2"), true);
+        assert_eq!(t.opened(2, APP, &at("1"), true, &ms, now), None);
+        assert_eq!(monitor(&t), Some("2"));
     }
 
     #[test]
     fn unplugging_a_monitor_keeps_the_memory() {
         let (both, one, now) = (monitors(&["1", "2"]), monitors(&["1"]), Instant::now());
         let mut t = remembering("2");
-        t.existing(1, APP, "2", true);
+        t.existing(1, APP, &at("2"), true);
         t.displays_changed(now);
-        t.checked(1, "1", &one, now);
+        t.checked(1, &at("1"), &one, now);
         assert!(t.quiet_ended(after(now, 11)));
-        t.rebased(1, "1", &one, after(now, 11));
-        t.checked(1, "1", &one, after(now, 12));
-        t.closed(1, Some("1"), &one);
-        assert_eq!(t.remembered(APP), Some("2"));
-        assert_eq!(t.opened(2, APP, "1", true, &both, now), Some("2".into()));
+        t.rebased(1, &at("1"), &one, after(now, 11));
+        t.checked(1, &at("1"), &one, after(now, 12));
+        t.closed(1, Some(&at("1")), &one);
+        assert_eq!(monitor(&t), Some("2"));
+        assert_eq!(
+            t.opened(2, APP, &at("1"), true, &both, now),
+            Some(only("2"))
+        );
     }
 
     #[test]
     fn window_opened_before_its_monitor_is_ready_moves_later() {
         let (both, one, now) = (monitors(&["1", "2"]), monitors(&["1"]), Instant::now());
         let mut t = remembering("2");
-        assert_eq!(t.opened(1, APP, "1", true, &one, now), None);
+        assert_eq!(t.opened(1, APP, &at("1"), true, &one, now), None);
         t.displays_changed(now);
         assert!(!t.quiet_ended(after(now, 1)));
         assert!(t.quiet_ended(after(now, 11)));
-        assert_eq!(t.rebased(1, "1", &both, after(now, 11)), Some("2".into()));
+        assert_eq!(
+            t.rebased(1, &at("1"), &both, after(now, 11)),
+            Some(only("2"))
+        );
     }
 
     #[test]
@@ -417,14 +499,14 @@ mod tests {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
         t.toggle_excluded(APP);
-        assert_eq!(t.opened(1, APP, "1", true, &ms, now), None);
-        t.drag_started(1, "2");
-        t.drag_ended(1, "1", &ms);
-        t.closed(1, Some("1"), &ms);
-        assert_eq!(t.remembered(APP), Some("2"));
+        assert_eq!(t.opened(1, APP, &at("1"), true, &ms, now), None);
+        t.drag_started(1, &at("2"));
+        t.drag_ended(1, &at("1"), &ms);
+        t.closed(1, Some(&at("1")), &ms);
+        assert_eq!(monitor(&t), Some("2"));
         assert_eq!(t.apps().get(APP), Some(&true));
         t.toggle_excluded(APP);
-        assert_eq!(t.opened(2, APP, "1", true, &ms, now), Some("2".into()));
+        assert_eq!(t.opened(2, APP, &at("1"), true, &ms, now), Some(only("2")));
     }
 
     #[test]
@@ -432,9 +514,64 @@ mod tests {
         let (ms, now) = (monitors(&["1", "2"]), Instant::now());
         let mut t = remembering("2");
         t.set_paused(true);
-        assert_eq!(t.opened(1, APP, "1", true, &ms, now), None);
-        t.drag_started(1, "2");
-        t.drag_ended(1, "1", &ms);
-        assert_eq!(t.remembered(APP), Some("2"));
+        assert_eq!(t.opened(1, APP, &at("1"), true, &ms, now), None);
+        t.drag_started(1, &at("2"));
+        t.drag_ended(1, &at("1"), &ms);
+        assert_eq!(monitor(&t), Some("2"));
+    }
+
+    #[test]
+    fn size_and_position_return_only_when_enabled() {
+        let (ms, now) = (monitors(&["1", "2"]), Instant::now());
+        let left = framed("2", 300, 1000, false);
+        for enabled in [false, true] {
+            let mut t = Tracker::new(Memory::in_memory(), Exclusions::in_memory());
+            t.set_restores_frame(enabled);
+            t.opened(1, APP, &at("1"), true, &ms, now);
+            t.checked(1, &left, &ms, now);
+            t.closed(1, Some(&left), &ms);
+            let expected = if enabled { left.clone() } else { only("2") };
+            assert_eq!(t.opened(2, APP, &at("1"), true, &ms, now), Some(expected));
+        }
+    }
+
+    #[test]
+    fn maximizing_right_after_opening_is_respected() {
+        let (ms, now) = (monitors(&["1", "2"]), Instant::now());
+        let mut t = remembering("2");
+        t.set_restores_frame(true);
+        t.existing(1, APP, &at("2"), true);
+        t.checked(1, &framed("2", 300, 1000, false), &ms, now);
+        t.closed(1, None, &ms);
+        assert!(t.opened(2, APP, &at("2"), true, &ms, now).is_some());
+        let maximized = framed("2", 50, 800, true);
+        assert_eq!(t.checked(2, &maximized, &ms, now), None);
+    }
+
+    #[test]
+    fn maximized_window_returns_maximized() {
+        let (ms, now) = (monitors(&["1", "2"]), Instant::now());
+        let mut t = remembering("2");
+        t.set_restores_frame(true);
+        let maximized = framed("2", 50, 800, true);
+        t.existing(1, APP, &at("2"), true);
+        t.closed(1, Some(&maximized), &ms);
+        assert_eq!(t.opened(2, APP, &at("2"), true, &ms, now), Some(maximized));
+    }
+
+    #[test]
+    fn splash_screen_neither_teaches_nor_receives_a_size() {
+        let (ms, now) = (monitors(&["1", "2"]), Instant::now());
+        let mut t = remembering("2");
+        t.set_restores_frame(true);
+        t.existing(1, APP, &at("2"), true);
+        t.checked(1, &framed("2", 300, 1000, false), &ms, now);
+        t.closed(1, None, &ms);
+        let splash = framed("1", 0, 300, false);
+        assert_eq!(t.opened(2, APP, &splash, false, &ms, now), Some(only("2")));
+        t.drag_started(2, &splash);
+        t.drag_ended(2, &framed("2", 0, 300, false), &ms);
+        let saved = t.remembered(APP).and_then(|p| p.frame).unwrap();
+        assert_eq!(saved.width, 1000);
     }
 }

@@ -69,7 +69,7 @@ pub fn is_cloaked(hwnd: HWND) -> bool {
 pub fn is_main(hwnd: HWND) -> bool {
     let min = MIN_MAIN_SIZE * unsafe { GetDpiForWindow(hwnd) }.max(96) as i32 / 96;
     style(hwnd) & WS_THICKFRAME != 0
-        && restored_or_current_rect(hwnd).is_some_and(|r| r.width() >= min && r.height() >= min)
+        && state(hwnd).is_some_and(|s| s.current.width() >= min && s.current.height() >= min)
 }
 
 /// File name only: the folder of apps such as Discord changes on every update.
@@ -108,39 +108,62 @@ fn placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
     }
 }
 
+pub struct State {
+    pub current: Rect,
+    /// Same as `current` unless the window is maximized.
+    pub restored: Rect,
+    pub maximized: bool,
+}
+
 /// Minimized windows report a fake off-screen position, so their restored one is used.
-pub fn restored_or_current_rect(hwnd: HWND) -> Option<Rect> {
+pub fn state(hwnd: HWND) -> Option<State> {
     unsafe {
-        if IsIconic(hwnd) != 0 {
-            return placement(hwnd).map(|p| rect(&p.rcNormalPosition));
-        }
         let mut current: RECT = zeroed();
-        (GetWindowRect(hwnd, &mut current) != 0).then(|| rect(&current))
+        if GetWindowRect(hwnd, &mut current) == 0 {
+            return None;
+        }
+        let current = rect(&current);
+        let minimized = IsIconic(hwnd) != 0;
+        let maximized = IsZoomed(hwnd) != 0;
+        if !minimized && !maximized {
+            return Some(State {
+                current,
+                restored: current,
+                maximized,
+            });
+        }
+        let placement = placement(hwnd)?;
+        let restored = rect(&placement.rcNormalPosition);
+        Some(State {
+            current: if minimized { restored } else { current },
+            restored,
+            maximized: maximized || placement.flags & WPF_RESTORETOMAXIMIZED != 0,
+        })
     }
 }
 
+pub fn move_between(hwnd: HWND, state: &State, from: &Monitor, to: &Monitor) -> bool {
+    let target = relocate(&state.restored, &from.work, &to.work);
+    apply(hwnd, &target, state.maximized)
+}
+
 /// Asynchronous on purpose: a hung application must not freeze this program.
-pub fn move_between(hwnd: HWND, from: &Monitor, to: &Monitor) -> bool {
+pub fn apply(hwnd: HWND, target: &Rect, maximize: bool) -> bool {
+    let Some(state) = state(hwnd) else {
+        return false;
+    };
     unsafe {
         if IsIconic(hwnd) != 0 {
             return false;
         }
-        let maximized = IsZoomed(hwnd) != 0;
-        let current = if maximized {
-            placement(hwnd).map(|p| rect(&p.rcNormalPosition))
-        } else {
-            restored_or_current_rect(hwnd)
-        };
-        let Some(current) = current else {
-            return false;
-        };
-        let target = relocate(&current, &from.work, &to.work);
-        if maximized {
+        if state.maximized {
             // Windows only maximizes on another monitor after restoring there first.
             ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
         }
         let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-        if target.width() == current.width() && target.height() == current.height() {
+        let same_size =
+            target.width() == state.restored.width() && target.height() == state.restored.height();
+        if same_size {
             // Lets the application rescale itself when the monitors differ in scale.
             flags |= SWP_NOSIZE;
         }
@@ -153,7 +176,7 @@ pub fn move_between(hwnd: HWND, from: &Monitor, to: &Monitor) -> bool {
             target.height(),
             flags,
         ) != 0;
-        if maximized {
+        if maximize {
             ShowWindowAsync(hwnd, SW_MAXIMIZE);
         }
         moved

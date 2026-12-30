@@ -13,7 +13,16 @@ use super::{wide, WM_TRAY};
 const LANG_SPANISH: u16 = 0x0A;
 const FIRST_APP: usize = 100;
 
+pub struct State {
+    pub paused: bool,
+    pub restores_frame: bool,
+    pub starts_with_windows: bool,
+    /// App name and whether it is excluded.
+    pub apps: BTreeMap<String, bool>,
+}
+
 pub enum Choice {
+    RestoreFrame,
     Pause,
     Autostart,
     ToggleExcluded(String),
@@ -48,12 +57,7 @@ pub fn remove(hwnd: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd)) };
 }
 
-pub fn menu(
-    hwnd: HWND,
-    paused: bool,
-    starts_with_windows: bool,
-    apps: &BTreeMap<String, bool>,
-) -> Option<Choice> {
+pub fn menu(hwnd: HWND, state: &State) -> Option<Choice> {
     unsafe {
         let spanish = GetUserDefaultUILanguage() & 0x3FF == LANG_SPANISH;
         let label = |es: &str, en: &str| wide(if spanish { es } else { en });
@@ -61,18 +65,28 @@ pub fn menu(
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(
             menu,
-            MF_STRING | check(paused),
+            MF_STRING | check(state.paused),
             1,
             label("En pausa", "Paused").as_ptr(),
         );
         AppendMenuW(
             menu,
-            MF_STRING | check(starts_with_windows),
+            MF_STRING | check(state.starts_with_windows),
             4,
             label("Iniciar con Windows", "Start with Windows").as_ptr(),
         );
+        AppendMenuW(
+            menu,
+            MF_STRING | check(state.restores_frame),
+            5,
+            label(
+                "Recordar también tamaño y posición",
+                "Remember size and position too",
+            )
+            .as_ptr(),
+        );
         let excluded = CreatePopupMenu();
-        for (index, (app, is_excluded)) in apps.iter().enumerate() {
+        for (index, (app, is_excluded)) in state.apps.iter().enumerate() {
             // A single "&" would be shown as an underline.
             let name = wide(&app.replace('&', "&&"));
             AppendMenuW(
@@ -82,14 +96,14 @@ pub fn menu(
                 name.as_ptr(),
             );
         }
-        let state = if apps.is_empty() {
+        let availability = if state.apps.is_empty() {
             MF_GRAYED
         } else {
             MF_ENABLED
         };
         AppendMenuW(
             menu,
-            MF_POPUP | state,
+            MF_POPUP | availability,
             excluded as usize,
             label("Excluir apps", "Exclude apps").as_ptr(),
         );
@@ -121,9 +135,10 @@ pub fn menu(
             2 => Some(Choice::OpenData),
             3 => Some(Choice::Exit),
             4 => Some(Choice::Autostart),
+            5 => Some(Choice::RestoreFrame),
             id => (id as usize)
                 .checked_sub(FIRST_APP)
-                .and_then(|index| apps.keys().nth(index))
+                .and_then(|index| state.apps.keys().nth(index))
                 .map(|app| Choice::ToggleExcluded(app.clone())),
         }
     }
