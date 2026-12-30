@@ -122,9 +122,6 @@ pub fn run() {
         for m in &app.monitors {
             app.log.write(&format!("monitor {} {:?}", m.id, m.bounds));
         }
-        for hwnd in window::all_top_level() {
-            app.window_existing(hwnd);
-        }
         APP.with(|cell| *cell.borrow_mut() = Some(app));
 
         for (first, last) in [
@@ -147,7 +144,14 @@ pub fn run() {
         }
         autostart::refresh(autostart::ENTRY);
         tray::add(main_window);
-        SetTimer(main_window, TIMER, IDLE_MS, None);
+        // After the hooks, so that no window opened meanwhile is missed.
+        let at_startup = std::env::args().any(|arg| arg == autostart::STARTUP_FLAG);
+        with_app(|app| {
+            for hwnd in window::all_top_level() {
+                app.window_existing(hwnd, at_startup);
+            }
+            app.adjust_timer();
+        });
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -284,8 +288,14 @@ impl App {
             .write(&format!("remember size={enabled} saved={saved}"));
     }
 
-    fn window_existing(&mut self, hwnd: HWND) {
+    /// While Windows starts, apps may open before this program does. Those are
+    /// placed like new ones; otherwise the user has already arranged them.
+    fn window_existing(&mut self, hwnd: HWND, at_startup: bool) {
         if !window::is_app_window(hwnd) || window::is_cloaked(hwnd) {
+            return;
+        }
+        if at_startup {
+            self.window_opened(hwnd);
             return;
         }
         if let (Some(app), Some(place)) = (window::app_name(hwnd), self.place(hwnd)) {

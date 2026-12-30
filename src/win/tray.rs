@@ -5,6 +5,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -12,6 +13,8 @@ use super::{wide, WM_TRAY};
 
 const LANG_SPANISH: u16 = 0x0A;
 const FIRST_APP: usize = 100;
+/// Same number as in `build.rs`.
+const ICON_RESOURCE: usize = 1;
 
 pub struct State {
     pub paused: bool,
@@ -40,12 +43,31 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
+/// The program's own icon, in the size drawn for the notification area.
+fn icon() -> HICON {
+    unsafe {
+        let icon = LoadImageW(
+            GetModuleHandleW(null()),
+            ICON_RESOURCE as *const u16,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        );
+        if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+}
+
 pub fn add(hwnd: HWND) {
     unsafe {
         let mut data = icon_data(hwnd);
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
-        data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+        data.hIcon = icon();
         for (slot, unit) in data.szTip.iter_mut().zip(wide("Window Monitor Memory")) {
             *slot = unit;
         }

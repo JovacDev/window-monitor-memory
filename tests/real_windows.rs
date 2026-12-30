@@ -111,8 +111,14 @@ impl Session {
         let dir = std::env::temp_dir().join(format!("wmm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.txt"), settings).unwrap();
+        Self::run(dir, &[])
+    }
+
+    fn run(dir: PathBuf, args: &[&str]) -> Self {
+        let _ = std::fs::remove_file(dir.join("log.txt"));
         let program = Running(
             Command::new(env!("CARGO_BIN_EXE_window-monitor-memory"))
+                .args(args)
                 .env("WMM_DATA_DIR", &dir)
                 .env("WMM_TEST_SPLIT", "1")
                 .spawn()
@@ -152,6 +158,7 @@ impl Session {
 fn windows_reopen_where_they_were_left() {
     let middle = unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2;
     only_the_monitor(middle);
+    already_open_at_startup(middle);
     size_position_and_maximized(middle);
 }
 
@@ -199,4 +206,26 @@ fn size_position_and_maximized(middle: i32) {
     assert_eq!(rect_of(third), chosen, "restores to the remembered size");
     println!("{}", session.read("log.txt"));
     unsafe { DestroyWindow(third) };
+}
+
+/// Windows may open an app before this program when the computer starts.
+fn already_open_at_startup(middle: i32) {
+    let session = Session::start("startup", "");
+    let first = open_window(20);
+    wait_until("first window learned", || session.saved("\tleft\t"));
+    move_to(first, middle + 30);
+    session.close(first, "\tright\t");
+    let dir = session.dir.clone();
+    drop(session);
+
+    let early = open_window(20);
+    let by_hand = Session::run(dir.clone(), &[]);
+    pump(Duration::from_secs(2));
+    assert!(left_of(early) < middle, "started by hand, it moves nothing");
+    drop(by_hand);
+
+    let session = Session::run(dir, &["--startup"]);
+    wait_until("early window placed", || left_of(early) >= middle);
+    println!("{}", session.read("log.txt"));
+    unsafe { DestroyWindow(early) };
 }

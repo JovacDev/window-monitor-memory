@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="">
+
 # Window Monitor Memory
 
 Reopens each Windows app on the monitor where you last left it. No zones and no setup. Optionally, with the same size and position too.
@@ -20,6 +22,7 @@ To uninstall, untick "Start with Windows", exit, and delete the `.exe` and `%LOC
 ## How it behaves
 
 - It only acts when a window opens. After that, you can move it freely.
+- With "Start with Windows" on, it also places the apps that Windows opened before it.
 - "Remember size and position too" in the icon menu also restores the size, the position and whether the window was maximized. It is off by default.
 - A second window of an app that is already open stays where it opens.
 - If the remembered monitor is disconnected, the app stays where it opens and its memory is kept.
@@ -44,7 +47,7 @@ cargo test
 cargo build --release
 ```
 
-The decisions live in `src/tracker.rs`, which has no Windows code and can be tested on any system. `tests/real_windows.rs` opens real windows, so close the program before running the tests.
+The icon is drawn by `assets/icon.py`. The decisions live in `src/tracker.rs`, which has no Windows code and can be tested on any system. `tests/real_windows.rs` opens real windows, so close the program before running the tests.
 
 ---
 
@@ -64,6 +67,7 @@ Con clic derecho en el icono puedes pausarlo, iniciarlo con Windows, excluir app
 Para desinstalarlo, desmarca «Iniciar con Windows», sal y borra el `.exe` y `%LOCALAPPDATA%\WindowMonitorMemory`.
 
 - Solo actúa al abrirse una ventana; después puedes moverla con libertad.
+- Con «Iniciar con Windows» activado, también coloca las apps que Windows abrió antes que él.
 - «Recordar también tamaño y posición», en el menú del icono, recupera además el tamaño, la posición y si estaba maximizada. Viene desactivado.
 - La segunda ventana de una app ya abierta se queda donde se abra.
 - Si el monitor recordado no está conectado, no mueve la app y conserva lo recordado.

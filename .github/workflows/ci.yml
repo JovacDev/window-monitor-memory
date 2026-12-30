@@ -37,6 +37,20 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --locked --release
+      - name: Check the icon inside the .exe
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = Resolve-Path target/release/window-monitor-memory.exe
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap()
+          $icon.Save("$PWD/icon-in-exe.png")
+          $pixel = $icon.GetPixel(8, 12)
+          "Pixel: $pixel"
+          if ($pixel.B -lt 200 -or $pixel.R -gt 180) { throw "Not our icon" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: icon-in-exe
+          path: icon-in-exe.png
       - name: Start it and measure memory
         shell: pwsh
         run: |

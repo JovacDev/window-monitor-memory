@@ -11,11 +11,13 @@ use super::wide;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const ENTRY: &str = "WindowMonitorMemory";
+/// Tells a start by Windows from one by hand.
+pub const STARTUP_FLAG: &str = "--startup";
 
 /// Quoted, because Windows would otherwise split a path containing spaces.
 fn command() -> Option<String> {
     let path = std::env::current_exe().ok()?;
-    Some(format!("\"{}\"", path.display()))
+    Some(format!("\"{}\" {STARTUP_FLAG}", path.display()))
 }
 
 fn registered(entry: &str) -> Option<String> {
@@ -63,7 +65,7 @@ pub fn set_enabled(entry: &str, enabled: bool) -> bool {
     result == ERROR_SUCCESS
 }
 
-/// Keeps the entry valid after the .exe is moved or replaced by one elsewhere.
+/// Keeps the entry valid after the .exe is moved, replaced by one elsewhere or updated.
 pub fn refresh(entry: &str) {
     if registered(entry).is_some_and(|saved| Some(saved) != command()) {
         set_enabled(entry, true);
