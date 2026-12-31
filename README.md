@@ -6,8 +6,6 @@ Reopens each Windows app on the monitor where you last left it. No zones and no 
 
 **[Español más abajo](#español)**
 
-> **Test version.** The automated tests use one screen split in two. It still needs testing on real multi-monitor setups.
-
 ## Use
 
 1. Download `window-monitor-memory.exe` from [Releases](https://github.com/JovacDev/window-monitor-memory/releases) and open it. It lives next to the clock.
@@ -54,8 +52,6 @@ The icon is drawn by `assets/icon.py`. The decisions live in `src/tracker.rs`, w
 ## Español
 
 Abre cada app de Windows en el monitor donde la dejaste por última vez. Sin zonas y sin configurar nada. Si quieres, también con el mismo tamaño y posición.
-
-> **Versión de pruebas.** Las pruebas automáticas usan una pantalla dividida en dos. Falta probarla en equipos con varios monitores reales.
 
 1. Descarga `window-monitor-memory.exe` desde [Releases](https://github.com/JovacDev/window-monitor-memory/releases) y ábrelo. Se queda junto al reloj.
 2. Mueve una app al monitor que quieras. A partir de ahí, se abrirá en ese.
