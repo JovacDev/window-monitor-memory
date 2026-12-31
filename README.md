@@ -36,6 +36,17 @@ To uninstall, untick "Start with Windows", exit, and delete the `.exe` and `%LOC
 
 It makes no network connections. `%LOCALAPPDATA%\WindowMonitorMemory` stores executable names, monitor identifiers and window positions and sizes, plus a small diagnostic log. Window titles are never stored.
 
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+## Code signing policy
+
+Releases are **not signed yet**. The plan is to apply to [SignPath Foundation](https://signpath.org), which signs open source projects for free. If the project is accepted, this section will name them as the signer.
+
+- Every release is built by [GitHub Actions](.github/workflows/ci.yml) from the public source code. A person will approve each signature.
+- Committers and reviewers: [JovacDev](https://github.com/JovacDev). Changes from anyone else are reviewed before they are merged.
+- Approvers: [JovacDev](https://github.com/JovacDev).
+- Privacy: see [above](#privacy).
+
 ## Contributing
 
 Issues and pull requests are welcome. With [Rust](https://rustup.rs) on Windows:
@@ -69,6 +80,8 @@ Para desinstalarlo, desmarca «Iniciar con Windows», sal y borra el `.exe` y `%
 - Si el monitor recordado no está conectado, no mueve la app y conserva lo recordado.
 - No mueve las apps de Microsoft Store que comparten proceso (Configuración, Calculadora…), ni las abiertas como administrador, salvo que él también lo esté.
 - No se conecta a internet ni guarda los títulos de las ventanas.
+
+Las versiones aún no están firmadas; la política de firma está [más arriba, en inglés](#code-signing-policy).
 
 Las incidencias y las PR son bienvenidas.
 
